@@ -1,0 +1,6 @@
+{
+  "name": "Estudio Zephyra",
+  "description": "Estudio de animación 2D fotograma a fotograma para Zephyra con 12 archivos de imagen independientes, vista previa en vivo, eliminación de fondo blanco y exportación PNG, ZIP y hoja de sprites.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
