@@ -15,6 +15,7 @@ import type { SpriteDirection } from '../utils/animationLogic';
 
 interface PlaytestViewProps {
   victoryFrames: AnimationFrame[];
+  idleFrames: AnimationFrame[];
   runFrames: AnimationFrame[];
   jumpFrames: AnimationFrame[];
   backdrop: StageBackdrop;
@@ -48,6 +49,7 @@ const JOYSTICK_MAX_RADIUS = (JOYSTICK_BASE_SIZE - JOYSTICK_KNOB_SIZE) / 2;
 
 export function PlaytestView({
   victoryFrames,
+  idleFrames,
   runFrames,
   jumpFrames,
   backdrop,
@@ -74,7 +76,7 @@ export function PlaytestView({
     stickY: number;
   }>(() => {
     const initial = createInitialPlaytestState();
-    const resolved = resolvePlaytestFrame(initial, victoryFrames, runFrames, jumpFrames);
+    const resolved = resolvePlaytestFrame(initial, victoryFrames, runFrames, jumpFrames, idleFrames);
     return {
       action: initial.action,
       direction: initial.direction,
@@ -94,6 +96,8 @@ export function PlaytestView({
   const arenaRef = useRef<HTMLDivElement | null>(null);
   const characterWrapRef = useRef<HTMLDivElement | null>(null);
   const characterImgRef = useRef<HTMLImageElement | null>(null);
+  const frameTitleRef = useRef<HTMLSpanElement | null>(null);
+  const frameFilenameRef = useRef<HTMLSpanElement | null>(null);
   const shadowRef = useRef<HTMLDivElement | null>(null);
   const joystickBaseRef = useRef<HTMLDivElement | null>(null);
   const joystickKnobRef = useRef<HTMLDivElement | null>(null);
@@ -111,6 +115,11 @@ export function PlaytestView({
     right: false,
     up: false,
   });
+  const buttonDirRef = useRef<{ left: boolean; right: boolean; pointerId: number | null }>({
+    left: false,
+    right: false,
+    pointerId: null,
+  });
   const jumpQueuedRef = useRef<boolean>(false);
   const activePointerIdRef = useRef<number | null>(null);
   const lastUiSyncRef = useRef<number>(0);
@@ -119,9 +128,11 @@ export function PlaytestView({
   victoryActiveRef.current = victoryActive;
 
   const victoryFramesRef = useRef(victoryFrames);
+  const idleFramesRef = useRef(idleFrames);
   const runFramesRef = useRef(runFrames);
   const jumpFramesRef = useRef(jumpFrames);
   victoryFramesRef.current = victoryFrames;
+  idleFramesRef.current = idleFrames;
   runFramesRef.current = runFrames;
   jumpFramesRef.current = jumpFrames;
   speedRef.current = speedMultiplier;
@@ -137,6 +148,9 @@ export function PlaytestView({
     for (const f of victoryFrames) {
       set.add(backdrop !== 'white' && transparentMap[f.id] ? transparentMap[f.id] : f.src);
     }
+    for (const f of idleFrames) {
+      set.add(backdrop !== 'white' && transparentMap[f.id] ? transparentMap[f.id] : f.src);
+    }
     for (const f of runFrames) {
       set.add(backdrop !== 'white' && transparentMap[f.id] ? transparentMap[f.id] : f.src);
     }
@@ -144,7 +158,7 @@ export function PlaytestView({
       set.add(backdrop !== 'white' && transparentMap[f.id] ? transparentMap[f.id] : f.src);
     }
     return Array.from(set);
-  }, [victoryFrames, runFrames, jumpFrames, backdrop, transparentMap]);
+  }, [victoryFrames, idleFrames, runFrames, jumpFrames, backdrop, transparentMap]);
 
   // Measure arena width so bounds keep Zephyra fully inside on mobile & desktop
   useEffect(() => {
@@ -212,10 +226,26 @@ export function PlaytestView({
     applyKnobVisual(0, 0, false);
   }, [applyKnobVisual]);
 
+  const clearButtonMove = useCallback(() => {
+    buttonDirRef.current = { left: false, right: false, pointerId: null };
+  }, []);
+
+  const clearAllInputs = useCallback(() => {
+    keyStateRef.current = { left: false, right: false, up: false };
+    clearButtonMove();
+    jumpQueuedRef.current = false;
+    setJumpButtonHeld(false);
+    resetStick();
+  }, [clearButtonMove, resetStick]);
+
   const handleJoystickPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     activePointerIdRef.current = e.pointerId;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unavailable
+    }
     setJoystickActive(true);
     updateStickFromPointer(e.clientX, e.clientY);
   };
@@ -227,20 +257,83 @@ export function PlaytestView({
 
   const handleJoystickPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
     }
     resetStick();
   };
 
+  const handleDirButtonDown = (dir: 'left' | 'right', e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    buttonDirRef.current = {
+      left: dir === 'left',
+      right: dir === 'right',
+      pointerId: e.pointerId,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unavailable
+    }
+  };
+
+  const handleDirButtonUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (buttonDirRef.current.pointerId === e.pointerId || buttonDirRef.current.pointerId === null) {
+      clearButtonMove();
+    }
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const handleTriggerJump = useCallback(() => {
-    jumpQueuedRef.current = true;
+    if (stateRef.current.grounded) {
+      jumpQueuedRef.current = true;
+    }
+  }, []);
+
+  const handleToggleVictory = useCallback(() => {
+    if (victoryActiveRef.current || stateRef.current.action === 'victory') {
+      victoryActiveRef.current = false;
+      setVictoryActive(false);
+      stateRef.current = {
+        ...stateRef.current,
+        action: 'idle',
+        animTime: 0,
+        frameIndex: 0,
+        victoryFinished: false,
+      };
+      return;
+    }
+    // Cancel any residual directional input so celebration starts cleanly while grounded
+    if (stateRef.current.grounded) {
+      stateRef.current = {
+        ...stateRef.current,
+        vx: 0,
+        action: 'victory',
+        animTime: 0,
+        frameIndex: 0,
+        victoryFinished: false,
+      };
+      victoryActiveRef.current = true;
+      setVictoryActive(true);
+    }
   }, []);
 
   const handleResetPosition = useCallback(() => {
     const fresh = createInitialPlaytestState();
     stateRef.current = fresh;
-    resetStick();
+    clearAllInputs();
+    victoryActiveRef.current = false;
+    setVictoryActive(false);
     if (characterWrapRef.current) {
       characterWrapRef.current.style.transform = 'translate3d(0px, 0px, 0)';
     }
@@ -253,8 +346,8 @@ export function PlaytestView({
       victoryFramesRef.current,
       runFramesRef.current,
       jumpFramesRef.current,
+      idleFramesRef.current,
     );
-    setVictoryActive(false);
     setUiSnapshot({
       action: fresh.action,
       direction: fresh.direction,
@@ -269,9 +362,9 @@ export function PlaytestView({
       stickX: 0,
       stickY: 0,
     });
-  }, [resetStick]);
+  }, [clearAllInputs]);
 
-  // Keyboard support (Arrows / WASD / Space)
+  // Keyboard & global pointer safety cleanup (Arrows / WASD / Space)
   useEffect(() => {
     const isTypingTarget = (target: EventTarget | null) => {
       const el = target as HTMLElement | null;
@@ -290,8 +383,10 @@ export function PlaytestView({
         keyStateRef.current.right = true;
       } else if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') {
         e.preventDefault();
-        keyStateRef.current.up = true;
-        jumpQueuedRef.current = true;
+        if (!e.repeat) {
+          keyStateRef.current.up = true;
+          handleTriggerJump();
+        }
       }
     };
 
@@ -305,20 +400,35 @@ export function PlaytestView({
       }
     };
 
-    const onBlur = () => {
-      keyStateRef.current = { left: false, right: false, up: false };
-      resetStick();
+    const onGlobalPointerUp = (e: PointerEvent) => {
+      if (buttonDirRef.current.pointerId === e.pointerId) {
+        clearButtonMove();
+      }
+      if (activePointerIdRef.current === e.pointerId) {
+        resetStick();
+      }
+      setJumpButtonHeld(false);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) clearAllInputs();
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
+    window.addEventListener('pointerup', onGlobalPointerUp);
+    window.addEventListener('pointercancel', onGlobalPointerUp);
+    window.addEventListener('blur', clearAllInputs);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pointerup', onGlobalPointerUp);
+      window.removeEventListener('pointercancel', onGlobalPointerUp);
+      window.removeEventListener('blur', clearAllInputs);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [resetStick]);
+  }, [clearAllInputs, clearButtonMove, handleTriggerJump, resetStick]);
 
   // 60fps requestAnimationFrame physics loop with direct DOM transform writes
   useEffect(() => {
@@ -333,12 +443,16 @@ export function PlaytestView({
       lastTime = now;
 
       const keys = keyStateRef.current;
+      const btn = buttonDirRef.current;
       const stick = stickInputRef.current;
-      const keyMoveX = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+      const inputLeft = keys.left || btn.left;
+      const inputRight = keys.right || btn.right;
+      const keyMoveX = (inputRight ? 1 : 0) - (inputLeft ? 1 : 0);
       const moveX = stick.active ? stick.x : keyMoveX;
-      const moveY = stick.active ? stick.y : keys.up ? -1 : 0;
+      // Only analog joystick upward deflection triggers continuous stick jump; keyboard/button jump is edge-triggered
+      const moveY = stick.active ? stick.y : 0;
 
-      // Mirror keyboard input onto joystick knob visually when pointer is idle
+      // Mirror keyboard/button input onto joystick knob visually when pointer is idle
       if (!stick.active && activePointerIdRef.current === null) {
         const visualX = keyMoveX * JOYSTICK_MAX_RADIUS;
         const visualY = (keys.up ? -0.75 : 0) * JOYSTICK_MAX_RADIUS;
@@ -364,12 +478,13 @@ export function PlaytestView({
           runFrames: runFramesRef.current.length,
           jumpFrames: jumpFramesRef.current.length,
           victoryFrames: victoryFramesRef.current.length,
+          idleFrames: idleFramesRef.current.length,
         },
       );
       stateRef.current = next;
 
-      // Turn off victory toggle automatically when player moves or jumps
-      if (victoryActiveRef.current && (next.action === 'run' || next.action === 'jump')) {
+      // Clear victory toggle automatically when one-shot finishes or when player moves/jumps
+      if (victoryActiveRef.current && (next.victoryFinished || next.action === 'run' || next.action === 'jump')) {
         victoryActiveRef.current = false;
         setVictoryActive(false);
       }
@@ -391,17 +506,36 @@ export function PlaytestView({
         victoryFramesRef.current,
         runFramesRef.current,
         jumpFramesRef.current,
+        idleFramesRef.current,
       );
+      const formattedFilename =
+        next.action === 'run' || next.action === 'jump' || next.action === 'idle'
+          ? resolved.frame.filename.replace(
+              '.png',
+              next.direction === 'left' ? '_izq.png' : '_der.png',
+            )
+          : resolved.frame.filename;
+
       if (characterImgRef.current) {
         characterImgRef.current.style.transform = resolved.flipHorizontal ? 'scaleX(-1)' : 'scaleX(1)';
         const desiredSrc =
           backdropRef.current !== 'white' && transparentMapRef.current[resolved.frame.id]
             ? transparentMapRef.current[resolved.frame.id]
             : resolved.frame.src;
-        if (characterImgRef.current.getAttribute('data-frame-id') !== resolved.frame.id) {
+        if (
+          characterImgRef.current.getAttribute('data-frame-id') !== resolved.frame.id ||
+          characterImgRef.current.getAttribute('data-resolved-src') !== desiredSrc
+        ) {
           characterImgRef.current.setAttribute('data-frame-id', resolved.frame.id);
+          characterImgRef.current.setAttribute('data-resolved-src', desiredSrc);
           characterImgRef.current.src = desiredSrc;
         }
+      }
+      if (frameTitleRef.current && frameTitleRef.current.textContent !== resolved.frame.title) {
+        frameTitleRef.current.textContent = resolved.frame.title;
+      }
+      if (frameFilenameRef.current && frameFilenameRef.current.textContent !== formattedFilename) {
+        frameFilenameRef.current.textContent = formattedFilename;
       }
 
       const discreteChanged =
@@ -453,7 +587,7 @@ export function PlaytestView({
 
   const dirLabel = uiSnapshot.direction === 'right' ? 'Derecha →' : '← Izquierda';
   const displayedFilename =
-    uiSnapshot.action === 'run' || uiSnapshot.action === 'jump'
+    uiSnapshot.action === 'run' || uiSnapshot.action === 'jump' || uiSnapshot.action === 'idle'
       ? uiSnapshot.frameFilename.replace(
           '.png',
           uiSnapshot.direction === 'left' ? '_izq.png' : '_der.png',
@@ -641,8 +775,8 @@ export function PlaytestView({
             isDark ? 'text-white/65' : 'text-[#6B687D]'
           }`}
         >
-          <span>{uiSnapshot.frameTitle}</span>
-          <span className="font-mono">{displayedFilename}</span>
+          <span ref={frameTitleRef}>{uiSnapshot.frameTitle}</span>
+          <span ref={frameFilenameRef} className="font-mono">{displayedFilename}</span>
         </div>
       </div>
 
@@ -732,40 +866,26 @@ export function PlaytestView({
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onPointerDown={() => {
-              keyStateRef.current.left = true;
-            }}
-            onPointerUp={() => {
-              keyStateRef.current.left = false;
-            }}
-            onPointerLeave={() => {
-              keyStateRef.current.left = false;
-            }}
-            onPointerCancel={() => {
-              keyStateRef.current.left = false;
-            }}
+            data-testid="playtest-left-btn"
+            onPointerDown={(e) => handleDirButtonDown('left', e)}
+            onPointerUp={handleDirButtonUp}
+            onPointerCancel={handleDirButtonUp}
+            onLostPointerCapture={clearButtonMove}
             aria-label="Mantener para mover a la izquierda"
-            className="flex h-12 w-12 items-center justify-center rounded-full border border-[#E4E4EC] bg-[#F6F6FA] text-[#363447] transition-colors hover:bg-[#ECEBF5] active:bg-[#6D28D9] active:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D28D9]"
+            className="flex h-12 w-12 touch-none select-none items-center justify-center rounded-full border border-[#E4E4EC] bg-[#F6F6FA] text-[#363447] transition-colors hover:bg-[#ECEBF5] active:bg-[#6D28D9] active:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D28D9]"
           >
             <ArrowLeft className="h-5 w-5" aria-hidden="true" />
           </button>
 
           <button
             type="button"
-            onPointerDown={() => {
-              keyStateRef.current.right = true;
-            }}
-            onPointerUp={() => {
-              keyStateRef.current.right = false;
-            }}
-            onPointerLeave={() => {
-              keyStateRef.current.right = false;
-            }}
-            onPointerCancel={() => {
-              keyStateRef.current.right = false;
-            }}
+            data-testid="playtest-right-btn"
+            onPointerDown={(e) => handleDirButtonDown('right', e)}
+            onPointerUp={handleDirButtonUp}
+            onPointerCancel={handleDirButtonUp}
+            onLostPointerCapture={clearButtonMove}
             aria-label="Mantener para mover a la derecha"
-            className="flex h-12 w-12 items-center justify-center rounded-full border border-[#E4E4EC] bg-[#F6F6FA] text-[#363447] transition-colors hover:bg-[#ECEBF5] active:bg-[#6D28D9] active:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D28D9]"
+            className="flex h-12 w-12 touch-none select-none items-center justify-center rounded-full border border-[#E4E4EC] bg-[#F6F6FA] text-[#363447] transition-colors hover:bg-[#ECEBF5] active:bg-[#6D28D9] active:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D28D9]"
           >
             <ArrowRight className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -774,8 +894,8 @@ export function PlaytestView({
             type="button"
             data-testid="playtest-victory-btn"
             aria-pressed={victoryActive}
-            onClick={() => setVictoryActive((v) => !v)}
-            className={`ml-1 flex h-12 items-center justify-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D28D9] ${
+            onClick={handleToggleVictory}
+            className={`ml-1 flex h-12 touch-none select-none items-center justify-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D28D9] ${
               victoryActive
                 ? 'border-[#6D28D9] bg-[#F1ECFD] text-[#5B21B6]'
                 : 'border-[#E4E4EC] bg-[#F6F6FA] text-[#363447] hover:bg-[#ECEBF5]'
@@ -788,15 +908,19 @@ export function PlaytestView({
           <button
             type="button"
             data-testid="playtest-jump-btn"
-            onPointerDown={() => {
+            onPointerDown={(e) => {
+              e.preventDefault();
               setJumpButtonHeld(true);
               handleTriggerJump();
             }}
             onPointerUp={() => setJumpButtonHeld(false)}
             onPointerLeave={() => setJumpButtonHeld(false)}
             onPointerCancel={() => setJumpButtonHeld(false)}
-            onClick={handleTriggerJump}
-            className={`ml-1 flex h-20 w-20 flex-col items-center justify-center gap-0.5 rounded-full font-display text-sm font-bold text-white shadow-sm transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D28D9] focus-visible:ring-offset-2 ${
+            onClick={(e) => {
+              // Only handle synthetic keyboard activation (Enter/Space) to prevent double jump with pointerdown
+              if (e.detail === 0) handleTriggerJump();
+            }}
+            className={`ml-1 flex h-20 w-20 touch-none select-none flex-col items-center justify-center gap-0.5 rounded-full font-display text-sm font-bold text-white shadow-sm transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D28D9] focus-visible:ring-offset-2 ${
               jumpButtonHeld
                 ? 'scale-95 bg-[#5B21B6]'
                 : 'bg-[#6D28D9] hover:bg-[#5B21B6]'

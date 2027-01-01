@@ -36,6 +36,8 @@ export interface PlaytestState {
   animTime: number;
   /** Active frame index within the current action sequence */
   frameIndex: number;
+  /** True on the tick when a one-shot victory animation finishes its cycle */
+  victoryFinished?: boolean;
 }
 
 export interface PlaytestInput {
@@ -68,6 +70,8 @@ export interface PlaytestConfig {
   idleFps: number;
   /** Jump animation FPS */
   jumpFps: number;
+  /** Victory celebration animation FPS */
+  victoryFps: number;
   /** Vertical stick threshold (negative) that triggers jump */
   stickJumpThreshold: number;
 }
@@ -80,8 +84,9 @@ export const DEFAULT_PLAYTEST_CONFIG: PlaytestConfig = {
   acceleration: 2200,
   friction: 2400,
   runFps: 12,
-  idleFps: 2,
+  idleFps: 4,
   jumpFps: 12,
+  victoryFps: 6,
   stickJumpThreshold: -0.58,
 };
 
@@ -151,7 +156,7 @@ export function stepPlaytestPhysics(
   input: PlaytestInput,
   config: PlaytestConfig,
   dtRaw: number,
-  counts: { runFrames: number; jumpFrames: number; victoryFrames?: number },
+  counts: { runFrames: number; jumpFrames: number; victoryFrames?: number; idleFrames?: number },
 ): PlaytestState {
   const dt = Math.max(0, Math.min(0.05, dtRaw));
   const moveX = Math.max(-1, Math.min(1, input.moveX));
@@ -220,6 +225,8 @@ export function stepPlaytestPhysics(
 
   let animTime = state.action === action ? state.animTime : 0;
   let frameIndex = 0;
+  let victoryFinished = false;
+  let nextAction: PlaytestAction = action;
 
   if (action === 'run') {
     const speedRatio = Math.max(0.45, Math.min(1.4, Math.abs(vx) / Math.max(1, config.maxSpeedX)));
@@ -239,12 +246,22 @@ export function stepPlaytestPhysics(
     frameIndex = Math.min(totalJumpCount - 1, startIdx + Math.floor(airtimeProgress * span));
     animTime += dt * config.jumpFps;
   } else if (action === 'victory') {
-    const count = Math.max(1, counts.victoryFrames ?? 12);
-    animTime += dt * 8;
-    frameIndex = Math.floor(animTime) % count;
+    const count = Math.max(1, counts.victoryFrames ?? 7);
+    const nextAnimTime = animTime + dt * config.victoryFps;
+    if (nextAnimTime >= count) {
+      // One-shot celebration complete: return smoothly to idle instead of looping forever
+      victoryFinished = true;
+      nextAction = 'idle';
+      animTime = 0;
+      frameIndex = 0;
+    } else {
+      animTime = nextAnimTime;
+      frameIndex = Math.floor(animTime);
+    }
   } else {
+    const count = Math.max(1, counts.idleFrames ?? 1);
     animTime += dt * config.idleFps;
-    frameIndex = 0;
+    frameIndex = Math.floor(animTime) % count;
   }
 
   return {
@@ -253,10 +270,11 @@ export function stepPlaytestPhysics(
     vx,
     vy,
     direction,
-    action,
+    action: nextAction,
     grounded,
     animTime,
     frameIndex,
+    victoryFinished,
   };
 }
 
@@ -265,6 +283,7 @@ export function resolvePlaytestFrame(
   victoryFrames: AnimationFrame[],
   runFrames: AnimationFrame[],
   jumpFrames: AnimationFrame[],
+  idleFrames?: AnimationFrame[],
 ): { frame: AnimationFrame; flipHorizontal: boolean } {
   if (state.action === 'run' && runFrames.length > 0) {
     const idx = Math.max(0, Math.min(runFrames.length - 1, state.frameIndex));
@@ -280,12 +299,20 @@ export function resolvePlaytestFrame(
 
   if (state.action === 'victory' && victoryFrames.length > 0) {
     const idx = Math.max(0, Math.min(victoryFrames.length - 1, state.frameIndex));
-    return { frame: victoryFrames[idx], flipHorizontal: state.direction === 'left' };
+    const frame = victoryFrames[idx];
+    return { frame, flipHorizontal: resolveFrameFlip(frame.defaultFlip, state.direction) };
   }
 
-  // Idle defaults to the opening salute frame of Pose de victoria
+  if (idleFrames && idleFrames.length > 0) {
+    const idx = Math.max(0, Math.min(idleFrames.length - 1, state.frameIndex));
+    const frame = idleFrames[idx];
+    return { frame, flipHorizontal: resolveFrameFlip(frame.defaultFlip, state.direction) };
+  }
+
+  // Fallback to opening salute frame of Pose de victoria
+  const fallbackFrame = victoryFrames[0] ?? runFrames[0] ?? jumpFrames[0];
   return {
-    frame: victoryFrames[0] ?? runFrames[0] ?? jumpFrames[0],
-    flipHorizontal: state.direction === 'left',
+    frame: fallbackFrame,
+    flipHorizontal: resolveFrameFlip(fallbackFrame.defaultFlip, state.direction),
   };
 }

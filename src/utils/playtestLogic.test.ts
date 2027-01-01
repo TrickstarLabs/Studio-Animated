@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JUMP_FRAMES, RUN_FRAMES, VICTORY_FRAMES } from '../data/frames';
+import { IDLE_FRAMES, JUMP_FRAMES, RUN_FRAMES, VICTORY_FRAMES } from '../data/frames';
 import {
   clampJoystickVector,
   createInitialPlaytestState,
@@ -80,7 +80,7 @@ test('stepPlaytestPhysics executes jump arc using directional Jump frames and la
   assert.equal(state.grounded, false);
   assert.equal(state.action, 'jump');
   assert.ok(state.y < 0);
-  assert.ok(state.frameIndex >= 1 && state.frameIndex <= 4);
+  assert.ok(state.frameIndex >= 1 && state.frameIndex <= 6);
 
   let reachedApex = state.y;
   for (let i = 0; i < 80; i++) {
@@ -128,10 +128,97 @@ test('stepPlaytestPhysics triggers jump when joystick is pushed upward and suppo
   assert.equal(jump.direction, 'right');
 });
 
-test('resolvePlaytestFrame selects victory, run, and directional jump frames with defaultFlip support', () => {
-  const idle = resolvePlaytestFrame(createInitialPlaytestState(), VICTORY_FRAMES, RUN_FRAMES, JUMP_FRAMES);
-  assert.equal(idle.frame.id, VICTORY_FRAMES[0].id);
-  assert.equal(idle.flipHorizontal, false);
+test('stepPlaytestPhysics runs victory pose once and returns to idle instead of looping infinitely', () => {
+  const counts = {
+    runFrames: RUN_FRAMES.length,
+    jumpFrames: JUMP_FRAMES.length,
+    victoryFrames: VICTORY_FRAMES.length,
+    idleFrames: IDLE_FRAMES.length,
+  };
+  let state = createInitialPlaytestState();
+  let sawVictory = false;
+  let sawFinished = false;
+  for (let i = 0; i < 40; i++) {
+    state = stepPlaytestPhysics(
+      state,
+      { moveX: 0, moveY: 0, jumpPressed: false, victoryActive: !sawFinished },
+      DEFAULT_PLAYTEST_CONFIG,
+      0.04,
+      counts,
+    );
+    if (state.action === 'victory') sawVictory = true;
+    if (state.victoryFinished) {
+      sawFinished = true;
+      assert.equal(state.action, 'idle');
+      break;
+    }
+  }
+  assert.equal(sawVictory, true);
+  assert.equal(sawFinished, true);
+});
+
+test('stepPlaytestPhysics animates idle cycle across IDLE_FRAMES when stopped', () => {
+  const counts = {
+    runFrames: RUN_FRAMES.length,
+    jumpFrames: JUMP_FRAMES.length,
+    victoryFrames: VICTORY_FRAMES.length,
+    idleFrames: IDLE_FRAMES.length,
+  };
+  let state = createInitialPlaytestState();
+  for (let i = 0; i < 12; i++) {
+    state = stepPlaytestPhysics(
+      state,
+      { moveX: 0, moveY: 0, jumpPressed: false },
+      DEFAULT_PLAYTEST_CONFIG,
+      0.05,
+      counts,
+    );
+  }
+  assert.equal(state.action, 'idle');
+  assert.ok(state.frameIndex > 0 && state.frameIndex < IDLE_FRAMES.length);
+});
+
+test('resolvePlaytestFrame selects victory, idle, run, and directional jump frames with defaultFlip support', () => {
+  // IDLE_FRAMES and VICTORY_FRAMES have defaultFlip: true because raw artwork faces left
+  const idleRight = resolvePlaytestFrame(
+    { ...createInitialPlaytestState(), frameIndex: 2 },
+    VICTORY_FRAMES,
+    RUN_FRAMES,
+    JUMP_FRAMES,
+    IDLE_FRAMES,
+  );
+  assert.equal(idleRight.frame.id, IDLE_FRAMES[2].id);
+  assert.equal(idleRight.flipHorizontal, true);
+
+  const idleLeft = resolvePlaytestFrame(
+    { ...createInitialPlaytestState(), direction: 'left', frameIndex: 2 },
+    VICTORY_FRAMES,
+    RUN_FRAMES,
+    JUMP_FRAMES,
+    IDLE_FRAMES,
+  );
+  assert.equal(idleLeft.frame.id, IDLE_FRAMES[2].id);
+  assert.equal(idleLeft.flipHorizontal, false);
+
+  const victoryRight = resolvePlaytestFrame(
+    { ...createInitialPlaytestState(), action: 'victory', direction: 'right', frameIndex: 4 },
+    VICTORY_FRAMES,
+    RUN_FRAMES,
+    JUMP_FRAMES,
+    IDLE_FRAMES,
+  );
+  assert.equal(victoryRight.frame.id, VICTORY_FRAMES[4].id);
+  assert.equal(victoryRight.flipHorizontal, true);
+
+  const victoryLeft = resolvePlaytestFrame(
+    { ...createInitialPlaytestState(), action: 'victory', direction: 'left', frameIndex: 4 },
+    VICTORY_FRAMES,
+    RUN_FRAMES,
+    JUMP_FRAMES,
+    IDLE_FRAMES,
+  );
+  assert.equal(victoryLeft.frame.id, VICTORY_FRAMES[4].id);
+  assert.equal(victoryLeft.flipHorizontal, false);
 
   const runningLeft = resolvePlaytestFrame(
     { ...createInitialPlaytestState(), action: 'run', direction: 'left', frameIndex: 2 },

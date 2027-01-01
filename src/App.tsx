@@ -33,11 +33,13 @@ export default function App() {
   const [activeSpriteId, setActiveSpriteId] = useState<SpriteId>('victory');
   const [sequencesBySprite, setSequencesBySprite] = useState<Record<SpriteId, SequenceFrameState[]>>(() => ({
     victory: createInitialSequenceState('victory'),
+    idle: createInitialSequenceState('idle'),
     run: createInitialSequenceState('run'),
     jump: createInitialSequenceState('jump'),
   }));
   const [fpsBySprite, setFpsBySprite] = useState<Record<SpriteId, number>>(() => ({
     victory: getSpriteDefinition('victory').defaultFps,
+    idle: getSpriteDefinition('idle').defaultFps,
     run: getSpriteDefinition('run').defaultFps,
     jump: getSpriteDefinition('jump').defaultFps,
   }));
@@ -156,12 +158,13 @@ export default function App() {
     if (activeTab === 'prueba') {
       return [
         ...sequencesBySprite.victory,
+        ...sequencesBySprite.idle,
         ...sequencesBySprite.run,
         ...sequencesBySprite.jump,
       ];
     }
     return sequence;
-  }, [activeTab, sequencesBySprite.victory, sequencesBySprite.run, sequencesBySprite.jump, sequence]);
+  }, [activeTab, sequencesBySprite.victory, sequencesBySprite.idle, sequencesBySprite.run, sequencesBySprite.jump, sequence]);
 
   useEffect(() => {
     if (!needsTransparencyPreview) return;
@@ -379,7 +382,14 @@ export default function App() {
   const handleDownloadZip = async () => {
     setIsExportingZip(true);
     try {
-      const spriteSlug = activeSpriteId === 'run' ? 'correr' : activeSpriteId === 'jump' ? 'salto' : 'victoria';
+      const spriteSlug =
+        activeSpriteId === 'run'
+          ? 'correr'
+          : activeSpriteId === 'jump'
+            ? 'salto'
+            : activeSpriteId === 'idle'
+              ? 'reposo'
+              : 'victoria';
       const count = await downloadAllFramesZip(sequence, {
         fps,
         mode,
@@ -414,7 +424,10 @@ export default function App() {
   };
 
   const enabledCount = sequence.filter((s) => s.enabled).length;
-  const totalUniqueFiles = SPRITE_COLLECTIONS.reduce((sum, s) => sum + s.frames.length, 0);
+  const totalUniqueFiles = useMemo(
+    () => new Set(SPRITE_COLLECTIONS.flatMap((s) => s.frames.map((f) => f.src))).size,
+    [],
+  );
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F6F6F9] text-[#171620]">
@@ -504,7 +517,15 @@ export default function App() {
         {activeTab === 'spritesheet' && (
           <SpriteSheetView
             spriteTitle={activeSprite.name}
-            spriteSlug={activeSpriteId === 'run' ? 'correr' : activeSpriteId === 'jump' ? 'salto' : 'victoria'}
+            spriteSlug={
+              activeSpriteId === 'run'
+                ? 'correr'
+                : activeSpriteId === 'jump'
+                  ? 'salto'
+                  : activeSpriteId === 'idle'
+                    ? 'reposo'
+                    : 'victoria'
+            }
             isDirectional={activeSprite.isDirectional}
             direction={runDirection}
             sequence={sequence}
@@ -518,6 +539,7 @@ export default function App() {
         {activeTab === 'prueba' && (
           <PlaytestView
             victoryFrames={sequencesBySprite.victory.filter((s) => s.enabled).map((s) => s.frame)}
+            idleFrames={sequencesBySprite.idle.filter((s) => s.enabled).map((s) => s.frame)}
             runFrames={sequencesBySprite.run.filter((s) => s.enabled).map((s) => s.frame)}
             jumpFrames={sequencesBySprite.jump.filter((s) => s.enabled).map((s) => s.frame)}
             backdrop={backdrop}
